@@ -36,8 +36,9 @@ jobs:
         run: |
           set +e
           python3 - <<'PY'
-          import json, os, time, urllib.parse, urllib.request
+          import json, os, subprocess, time, urllib.error, urllib.parse, urllib.request
           from collections import defaultdict
+          from concurrent.futures import ThreadPoolExecutor, as_completed
 
           target_dir = os.environ.get('TARGET_DIR', '解锁库/cgjs')
           index_dir = os.environ.get('INDEX_DIR', '解锁库/_index')
@@ -95,6 +96,11 @@ jobs:
                       req = urllib.request.Request(url, headers={'User-Agent': 'hhuijk-app', 'Accept': 'application/json', **(headers or {})})
                       with urllib.request.urlopen(req, timeout=30) as r:
                           return json.loads(r.read().decode('utf-8'))
+                  except urllib.error.HTTPError as e:
+                      last = e
+                      if i < retries - 1:
+                          wait = 4 * (i + 1) if e.code == 429 else 1.5 * (i + 1)
+                          time.sleep(wait)
                   except Exception as e:
                       last = e
                       if i < retries - 1:
@@ -116,6 +122,7 @@ jobs:
                           'path': it.get('path') or '',
                           'type': 'dir' if typ in ('tree', 'dir') else 'file',
                           'size': int(it.get('size') or 0),
+                          'sha': '',
                       })
                   return items
               url = src['api'].format(owner=src['owner'], repo=src['repo'], path=urllib.parse.quote(path, safe='/'))
@@ -163,21 +170,38 @@ jobs:
                       out.append(it)
               return out
 
-          def build_source(src):
+          def build_source(src, pool):
               root = src['root']
               root_items = list_dir(src, root)
+              dirs = [it for it in root_items if it['type'] == 'dir']
+              files_by_dir = {}
+              nested_by_dir = {}
+
+              def fetch_dir(it):
+                  direct = []
+                  nested = []
+                  for f in list_dir(src, it['path']):
+                      if f['type'] == 'file':
+                          direct.append(f)
+                      elif f['type'] == 'dir':
+                          nested.extend(walk_files(src, f['path']))
+                  return it['path'], direct, nested
+
+              futs = [pool.submit(fetch_dir, it) for it in dirs]
+              for fut in as_completed(futs):
+                  p, direct, nested = fut.result()
+                  files_by_dir[p] = direct
+                  nested_by_dir[p] = nested
+
               resources = []
-              all_files = []  # {'rel': relative path under root, 'size': n}
+              all_files = []  # {'rel': relative path under root, 'size': n, 'sha': blob sha or ''}
               for it in root_items:
                   if it['type'] == 'dir':
-                      files = []
-                      for f in list_dir(src, it['path']):
-                          if f['type'] == 'file':
-                              files.append(f)
-                              all_files.append({'rel': rel_path(root, f['path']), 'size': f['size']})
-                          elif f['type'] == 'dir':
-                              for sf in walk_files(src, f['path']):
-                                  all_files.append({'rel': rel_path(root, sf['path']), 'size': sf['size']})
+                      files = files_by_dir.get(it['path'], [])
+                      for f in files:
+                          all_files.append({'rel': rel_path(root, f['path']), 'size': f['size'], 'sha': f.get('sha') or ''})
+                      for sf in nested_by_dir.get(it['path'], []):
+                          all_files.append({'rel': rel_path(root, sf['path']), 'size': sf['size'], 'sha': sf.get('sha') or ''})
                       entry_files = []
                       for f in files:
                           entry = {
@@ -196,7 +220,7 @@ jobs:
                           'files': entry_files,
                       })
                   elif it['type'] == 'file':
-                      all_files.append({'rel': rel_path(root, it['path']), 'size': it['size']})
+                      all_files.append({'rel': rel_path(root, it['path']), 'size': it['size'], 'sha': it.get('sha') or ''})
               resources.sort(key=lambda r: r['name'])
               index = {
                   'version': 1,
@@ -211,15 +235,32 @@ jobs:
               }
               return index, all_files
 
-          # 读取 GitHub 目标目录当前文件（本地检出，不额外下载）
+          # 读取 GitHub 目标目录当前文件清单（本地检出，不下载文件）：git ls-files 可拿到 blob sha，用于精确识别改名
           target = {}
-          if os.path.isdir(target_dir):
-              for base, dirs, files in os.walk(target_dir):
-                  dirs[:] = [d for d in dirs if d != '.git']
-                  for fn in files:
-                      full = os.path.join(base, fn)
-                      rel = os.path.relpath(full, target_dir).replace(os.sep, '/')
-                      target[rel] = os.path.getsize(full)
+          try:
+              out = subprocess.check_output(['git', 'ls-files', '-s', '--', target_dir], text=True, errors='replace')
+              prefix = target_dir.rstrip('/') + '/'
+              for line in out.splitlines():
+                  parts = line.split('\t', 1)
+                  if len(parts) != 2:
+                      continue
+                  meta, rel_full = parts
+                  meta_parts = meta.split()
+                  if len(meta_parts) < 2:
+                      continue
+                  rel = rel_full[len(prefix):] if rel_full.startswith(prefix) else rel_full
+                  full = rel_full
+                  size = os.path.getsize(full) if os.path.exists(full) else 0
+                  target[rel] = {'size': size, 'sha': meta_parts[1]}
+          except Exception as e:
+              print(f"[对比] git ls-files 读取目标清单失败，回退文件遍历: {e}")
+              if os.path.isdir(target_dir):
+                  for base, dirs, files in os.walk(target_dir):
+                      dirs[:] = [d for d in dirs if d != '.git']
+                      for fn in files:
+                          full = os.path.join(base, fn)
+                          rel = os.path.relpath(full, target_dir).replace(os.sep, '/')
+                          target[rel] = {'size': os.path.getsize(full), 'sha': ''}
 
           report = {
               'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
@@ -232,55 +273,69 @@ jobs:
           source_files = {}
           os.makedirs(index_dir, exist_ok=True)
 
-          for name in ('gitee', 'gitcode', 'codeup'):
-              src = SOURCES[name]
-              try:
-                  index, files = build_source(src)
-                  source_files[name] = files
-                  union.update(f['rel'] for f in files)
-                  missing = sorted(f['rel'] for f in files if f['rel'] not in target)
-                  report['sources'][name] = {
-                      'ok': True,
-                      'resourceCount': index['resourceCount'],
-                      'fileCount': index['fileCount'],
-                      'missingInTarget': len(missing),
-                      'missingSamples': missing[:30],
-                  }
-                  with open(os.path.join(index_dir, name + '.json'), 'w', encoding='utf-8') as f:
-                      json.dump(index, f, ensure_ascii=False, indent=2)
-                      f.write('\n')
-                  print(f"[对比] {name}: 资源 {index['resourceCount']} 个，文件 {index['fileCount']} 个，GitHub 目标缺失 {len(missing)} 个")
-              except Exception as e:
-                  report['sources'][name] = {'ok': False, 'error': str(e)}
-                  print(f"[对比] {name}: 读取失败，跳过（保留旧索引）: {e}")
+          # 三个源并行拉取目录清单（只列文件名/大小/sha，不下载文件内容）
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              src_futs = {pool.submit(build_source, SOURCES[name], pool): name for name in ('gitee', 'gitcode', 'codeup')}
+              for fut in as_completed(src_futs):
+                  name = src_futs[fut]
+                  try:
+                      index, files = fut.result()
+                      source_files[name] = files
+                      union.update(f['rel'] for f in files)
+                      missing = sorted(f['rel'] for f in files if f['rel'] not in target)
+                      report['sources'][name] = {
+                          'ok': True,
+                          'resourceCount': index['resourceCount'],
+                          'fileCount': index['fileCount'],
+                          'missingInTarget': len(missing),
+                          'missingSamples': missing[:30],
+                      }
+                      with open(os.path.join(index_dir, name + '.json'), 'w', encoding='utf-8') as f:
+                          json.dump(index, f, ensure_ascii=False, indent=2)
+                          f.write('\n')
+                      print(f"[对比] {name}: 资源 {index['resourceCount']} 个，文件 {index['fileCount']} 个，GitHub 目标缺失 {len(missing)} 个")
+                  except Exception as e:
+                      report['sources'][name] = {'ok': False, 'error': str(e)}
+                      print(f"[对比] {name}: 读取失败，跳过（保留旧索引）: {e}")
 
           target_only = sorted(set(target.keys()) - union)
           report['targetOnly'] = target_only[:100]
           print(f"[对比] GitHub 目标文件 {len(target)} 个，三源合并文件 {len(union)} 个，目标多余 {len(target_only)} 个")
 
-          # 改名检测：源里有但目标没有的文件，若目标多余文件里存在同大小文件，视为疑似改名
+          # 改名检测：优先用 git blob sha 精确匹配（源里改了文件名但内容不变），没有 sha 时按文件大小匹配
+          by_sha = defaultdict(list)
           by_size = defaultdict(list)
           for t in target_only:
-              by_size[target[t]].append(t)
+              info = target[t]
+              if info.get('sha'):
+                  by_sha[info['sha']].append(t)
+              if info.get('size'):
+                  by_size[info['size']].append(t)
           rename_candidates = []
           for name, files in source_files.items():
               for f in files:
                   if f['rel'] in target:
                       continue
-                  for cand in by_size.get(f['size'], []):
-                      if os.path.basename(cand) == os.path.basename(f['rel']):
-                          continue
+                  matched = []
+                  if f.get('sha'):
+                      matched = [t for t in by_sha.get(f['sha'], []) if os.path.basename(t) != os.path.basename(f['rel'])]
+                  if not matched and f.get('size'):
+                      matched = [t for t in by_size.get(f['size'], []) if os.path.basename(t) != os.path.basename(f['rel'])]
+                  for cand in matched:
                       rename_candidates.append({
                           'source': name,
                           'sourcePath': f['rel'],
                           'targetPath': cand,
                           'size': f['size'],
+                          'sha': f.get('sha') or '',
                       })
           report['renameCandidates'] = rename_candidates[:50]
           if rename_candidates:
               print(f"[对比] 疑似改名 {len(rename_candidates)} 处：")
               for c in rename_candidates[:20]:
-                  print(f"  {c['source']}: {c['sourcePath']} -> GitHub: {c['targetPath']} ({c['size']} bytes)")
+                  print(f"  {c['source']}: {c['sourcePath']} -> GitHub: {c['targetPath']}")
+          else:
+              print("[对比] 未发现改名")
 
           with open(report_file, 'w', encoding='utf-8') as f:
               json.dump(report, f, ensure_ascii=False, indent=2)
