@@ -20,6 +20,8 @@ env:
   TARGET_DIR: 解锁库/cgjs
   INDEX_DIR: 解锁库/_index
   REPORT_FILE: 解锁库/_index_report.json
+  # 增删对比文件：记录本次需要增加/更新与删除的源文件，同步工作流执行一次后会自动删除它
+  PLAN_FILE: 解锁库/_sync_plan.json
 
 jobs:
   compare:
@@ -43,6 +45,7 @@ jobs:
           target_dir = os.environ.get('TARGET_DIR', '解锁库/cgjs')
           index_dir = os.environ.get('INDEX_DIR', '解锁库/_index')
           report_file = os.environ.get('REPORT_FILE', '解锁库/_index_report.json')
+          plan_file = os.environ.get('PLAN_FILE', '解锁库/_sync_plan.json')
           summary_file = os.environ.get('GITHUB_STEP_SUMMARY', '/dev/null')
 
           SOURCES = {
@@ -341,6 +344,52 @@ jobs:
               json.dump(report, f, ensure_ascii=False, indent=2)
               f.write('\n')
 
+          # 生成增删对比文件：记录需要增加/更新的源文件（哪个源、路径）与需要删除的旧文件
+          # 同步工作流执行一遍后会自动删除该文件
+          all_sources_ok = all(report['sources'].get(n, {}).get('ok') for n in ('gitee', 'gitcode', 'codeup'))
+          plan_add = []
+          plan_update = []
+          for name in ('gitee', 'gitcode', 'codeup'):
+              for f in source_files.get(name, []):
+                  rel = f['rel']
+                  if rel not in target:
+                      plan_add.append({
+                          'source': name,
+                          'sourcePath': rel,
+                          'targetPath': rel,
+                          'size': f['size'],
+                          'sha': f.get('sha') or '',
+                      })
+                  elif target[rel].get('sha') and f.get('sha') and target[rel]['sha'] != f['sha']:
+                      plan_update.append({
+                          'source': name,
+                          'sourcePath': rel,
+                          'targetPath': rel,
+                          'size': f['size'],
+                          'sha': f.get('sha') or '',
+                      })
+          plan_delete = [
+              {'targetPath': t, 'reason': '国内仓库已不存在（被删除或改名）'}
+              for t in target_only
+          ]
+          plan = {
+              'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+              'target': {'dir': target_dir, 'fileCount': len(target)},
+              'complete': all_sources_ok,
+              'summary': {
+                  'add': len(plan_add),
+                  'update': len(plan_update),
+                  'delete': len(plan_delete),
+              },
+              'add': plan_add,
+              'update': plan_update,
+              'delete': plan_delete,
+          }
+          with open(plan_file, 'w', encoding='utf-8') as f:
+              json.dump(plan, f, ensure_ascii=False, indent=2)
+              f.write('\n')
+          print(f"[对比] 已生成增删对比文件 {plan_file}：增加 {len(plan_add)} 个，更新 {len(plan_update)} 个，删除 {len(plan_delete)} 个")
+
           # 写入 Actions 摘要
           try:
               lines = ['## 解锁库源对比报告', '', f"- GitHub 目标目录 `{target_dir}`：{len(target)} 个文件", '']
@@ -371,10 +420,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A "$INDEX_DIR" "$REPORT_FILE"
+          git add -A "$INDEX_DIR" "$REPORT_FILE" "$PLAN_FILE"
           if git diff --cached --quiet; then
-            echo "索引与对比报告无变化，跳过提交"
+            echo "索引、对比报告与增删对比文件无变化，跳过提交"
           else
-            git commit -m "chore(解锁库): 更新源索引与对比报告 $(date -u +%F)"
+            git commit -m "chore(解锁库): 更新源索引、对比报告与增删对比文件 $(date -u +%F)"
             git push
           fi
