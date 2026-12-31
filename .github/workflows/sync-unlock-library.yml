@@ -33,6 +33,8 @@ env:
   CODEUP_CGJS_ROOT: cgjs
   # 目标目录
   TARGET_DIR: 解锁库/cgjs
+  # 对比工作流生成的增删对比文件，同步执行一遍后自动删除
+  PLAN_FILE: 解锁库/_sync_plan.json
   # GitHub 单文件硬限制 100MB，留安全余量，超过则跳过并记录
   MAX_FILE_MB: 95
   # 大量删除保护阈值：待删除文件数超过 max(MAX_DELETE_MIN, 现有文件数 * MAX_DELETE_RATIO) 视为异常
@@ -354,6 +356,11 @@ jobs:
       - name: 提交并推送
         run: |
           git add -A "$TARGET_DIR"
+          # 同步已执行，自动删除对比工作流生成的增删对比文件
+          if [ -f "$PLAN_FILE" ]; then
+            echo "清理增删对比文件: $PLAN_FILE"
+            git rm -f "$PLAN_FILE" >/dev/null 2>&1 || rm -f "$PLAN_FILE"
+          fi
           if git diff --cached --quiet; then
             if [ "${{ github.event.inputs.force_push }}" = "true" ]; then
               echo "无变化，但按要求强制提交"
