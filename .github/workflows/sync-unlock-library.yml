@@ -116,6 +116,7 @@ jobs:
               items = get_json(f'/oapi/v1/codeup/repositories/{repo_id}/files/tree?{q}')
               if not isinstance(items, list):
                   raise RuntimeError(f'bad tree response: {str(items)[:200]}')
+              print(f'[云效] tree {rel_path}: {len(items)} 项, 示例: {items[:2]}')
               for item in items:
                   name = item.get('name') or ''
                   if not name or name in ('.', '..'):
@@ -145,7 +146,9 @@ jobs:
                           f.write(raw)
           try:
               download_dir(root)
-              print('云效 OpenAPI 拉取成功')
+              saved_files = [os.path.join(dp, f) for dp, dn, fn in os.walk(out_dir) for f in fn]
+              print(f'云效 OpenAPI 拉取成功，已保存 {len(saved_files)} 个文件到 {out_dir}')
+              print('示例文件:', saved_files[:3])
               open(out_file, 'a').write('ok=1\n')
           except Exception as e:
               print(f'WARN: 云效 OpenAPI 拉取失败，跳过该源: {e}')
