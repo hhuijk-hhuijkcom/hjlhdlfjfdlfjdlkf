@@ -136,17 +136,27 @@ jobs:
           def fetch_one(full_path):
               enc = urllib.parse.quote(full_path, safe='')
               q2 = urllib.parse.urlencode({'ref': ref})
-              data = get_json(f'/oapi/v1/codeup/repositories/{repo_id}/files/{enc}?{q2}')
-              content = data.get('content') if isinstance(data, dict) else None
-              if not content:
-                  print(f'WARN: 空文件跳过 {full_path}')
-                  return False
-              raw = base64.b64decode(content)
-              dest = os.path.join(out_dir, *full_path.split('/'))
-              os.makedirs(os.path.dirname(dest), exist_ok=True)
-              with open(dest, 'wb') as f:
-                  f.write(raw)
-              return True
+              api_path = f'/oapi/v1/codeup/repositories/{repo_id}/files/{enc}?{q2}'
+              import time
+              last_err = None
+              for attempt in range(3):
+                  try:
+                      data = get_json(api_path)
+                      content = data.get('content') if isinstance(data, dict) else None
+                      if not content:
+                          print(f'WARN: 空文件跳过 {full_path}')
+                          return False
+                      raw = base64.b64decode(content)
+                      dest = os.path.join(out_dir, *full_path.split('/'))
+                      os.makedirs(os.path.dirname(dest), exist_ok=True)
+                      with open(dest, 'wb') as f:
+                          f.write(raw)
+                      return True
+                  except Exception as e:
+                      last_err = e
+                      if attempt < 2:
+                          time.sleep(1.5 * (attempt + 1))
+              raise last_err
           try:
               collect_dir(root)
               print(f'[云效] 共发现 {len(files)} 个文件，开始下载')
