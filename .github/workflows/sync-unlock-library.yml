@@ -85,40 +85,72 @@ jobs:
             echo "ok=1" >> $GITHUB_OUTPUT
           fi
 
-      # ---------- 源 3：云效 Codeup ----------
-      - name: 克隆云效 Codeup 源（best-effort）
+      # ---------- 源 3：云效 Codeup（OpenAPI 拉取，避免 git clone 地址/认证差异） ----------
+      - name: 拉取云效 Codeup 源（OpenAPI，best-effort）
         id: clone_codeup
+        env:
+          YUNXIAO_TOKEN: ${{ secrets.YUNXIAO_TOKEN }}
         run: |
           set +e
-          SRC="$RUNNER_TEMP/src/codeup"
-          TOK="${{ secrets.YUNXIAO_TOKEN }}"
-          # 云效 clone 地址有多种可能格式，依次尝试，第一个成功即停
-          CANDIDATES=(
-            "https://oauth2:${TOK}@codeup.aliyun.com/hhuijk/hhuijk-c-g-h.git"
-            "https://oauth2:${TOK}@hhuijk-cn-hangzhou.devops.aliyuncs.com/codeup/5014658.git"
-            "https://oauth2:${TOK}@hhuijk-cn-hangzhou.devops.aliyuncs.com/git/hhuijk/hhuijk-c-g-h.git"
-            "https://${TOK}@codeup.aliyun.com/hhuijk/hhuijk-c-g-h.git"
-          )
-          ok=0
-          for url in "${CANDIDATES[@]}"; do
-            echo "---- 尝试云效地址: ${url//${TOK}/***} ----"
-            rm -rf "$SRC"
-            git clone --depth 1 "$url" "$SRC" 2>/tmp/codeup.err
-            if [ $? -eq 0 ] && [ -d "$SRC" ]; then
-              echo "云效克隆成功"
-              ok=1
-              break
-            else
-              echo "失败原因: $(tail -n 1 /tmp/codeup.err)"
-            fi
-          done
-          if [ "$ok" -ne 1 ]; then
-            echo "WARN: 云效 Codeup 所有候选地址均失败，跳过该源"
-            echo "ok=0" >> $GITHUB_OUTPUT
-          else
-            cd "$SRC" && git lfs pull >/tmp/codeup-lfs.log 2>&1 || echo "云效 LFS pull 警告: $(cat /tmp/codeup-lfs.log)"
-            echo "ok=1" >> $GITHUB_OUTPUT
-          fi
+          python3 - <<'PY'
+          import base64, json, os, sys, urllib.parse, urllib.request
+          token = os.environ.get('YUNXIAO_TOKEN', '').strip()
+          out_file = os.environ.get('GITHUB_OUTPUT', '/dev/null')
+          if not token:
+              print('WARN: YUNXIAO_TOKEN 未配置，跳过云效源')
+              open(out_file, 'a').write('ok=0\n')
+              sys.exit(0)
+          base = 'https://hhuijk-cn-hangzhou.devops.aliyuncs.com'
+          repo_id = '5014658'
+          ref = 'master'
+          root = 'cgjs'
+          out_dir = os.path.join(os.environ.get('RUNNER_TEMP', '/tmp'), 'src', 'codeup')
+          os.makedirs(out_dir, exist_ok=True)
+          headers = {'x-yunxiao-token': token, 'User-Agent': 'hhuijk-app', 'Accept': 'application/json'}
+          def get_json(api_path):
+              req = urllib.request.Request(base + api_path, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.loads(r.read().decode('utf-8'))
+          def download_dir(rel_path):
+              q = urllib.parse.urlencode({'ref': ref, 'path': rel_path})
+              items = get_json(f'/oapi/v1/codeup/repositories/{repo_id}/files/tree?{q}')
+              if not isinstance(items, list):
+                  raise RuntimeError(f'bad tree response: {str(items)[:200]}')
+              for item in items:
+                  name = item.get('name') or ''
+                  if not name or name in ('.', '..'):
+                      continue
+                  api_path = item.get('path') or ''
+                  if api_path.startswith(root + '/') or api_path == root:
+                      full_path = api_path
+                  else:
+                      full_path = rel_path.rstrip('/') + '/' + name
+                  if '..' in full_path.split('/'):
+                      continue
+                  typ = item.get('type')
+                  if typ in ('tree', 'dir'):
+                      download_dir(full_path)
+                  elif typ == 'file':
+                      enc = urllib.parse.quote(full_path, safe='')
+                      q2 = urllib.parse.urlencode({'ref': ref})
+                      data = get_json(f'/oapi/v1/codeup/repositories/{repo_id}/files/{enc}?{q2}')
+                      content = data.get('content') if isinstance(data, dict) else None
+                      if not content:
+                          print(f'WARN: 空文件跳过 {full_path}')
+                          continue
+                      raw = base64.b64decode(content)
+                      dest = os.path.join(out_dir, *full_path.split('/'))
+                      os.makedirs(os.path.dirname(dest), exist_ok=True)
+                      with open(dest, 'wb') as f:
+                          f.write(raw)
+          try:
+              download_dir(root)
+              print('云效 OpenAPI 拉取成功')
+              open(out_file, 'a').write('ok=1\n')
+          except Exception as e:
+              print(f'WARN: 云效 OpenAPI 拉取失败，跳过该源: {e}')
+              open(out_file, 'a').write('ok=0\n')
+          PY
 
       - name: 合并去重到 解锁库/cgjs
         run: |
