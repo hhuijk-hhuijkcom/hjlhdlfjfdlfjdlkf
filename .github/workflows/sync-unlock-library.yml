@@ -1,0 +1,172 @@
+name: 同步解锁库
+
+# 每 2 天自动从 gitee / gitcode / 云效 三个源拉取解锁库 cgjs 内容，
+# 合并去重后推回本仓库的 解锁库/cgjs/。也支持手动一键触发。
+
+on:
+  schedule:
+    # 每 2 天 UTC 00:00 跑一次（GitHub cron 为 UTC）
+    - cron: '0 0 */2 * *'
+  workflow_dispatch:
+    inputs:
+      force_push:
+        description: '即使无变化也强制提交一次（用于调试）'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-unlock-library
+  cancel-in-progress: false
+
+env:
+  # 三个源在各自仓库里的 cgjs 根目录（相对于仓库根）
+  GITEE_CGJS_ROOT: cgjs
+  GITCODE_CGJS_ROOT: 解锁库/cgjs
+  CODEUP_CGJS_ROOT: cgjs
+  # 目标目录
+  TARGET_DIR: 解锁库/cgjs
+  # GitHub 单文件硬限制 100MB，留安全余量，超过则跳过并记录
+  MAX_FILE_MB: 95
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 配置 git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: 安装 git-lfs
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y git-lfs
+          git lfs install --local
+
+      # ---------- 源 1：Gitee ----------
+      - name: 克隆 Gitee 源（best-effort）
+        id: clone_gitee
+        run: |
+          set +e
+          git clone --depth 1 "https://oauth2:${{ secrets.GITEE_TOKEN }}@gitee.com/hhuijkcom/hhuijk-c-g-h.git" /src/gitee 2>/tmp/gitee.err
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "WARN: Gitee 克隆失败，跳过该源"
+            cat /tmp/gitee.err
+            echo "ok=0" >> $GITHUB_OUTPUT
+          else
+            cd /src/gitee && git lfs pull >/tmp/gitee-lfs.log 2>&1 || echo "Gitee LFS pull 警告: $(cat /tmp/gitee-lfs.log)"
+            echo "ok=1" >> $GITHUB_OUTPUT
+          fi
+
+      # ---------- 源 2：GitCode ----------
+      - name: 克隆 GitCode 源（best-effort）
+        id: clone_gitcode
+        run: |
+          set +e
+          git clone --depth 1 "https://oauth2:${{ secrets.GITCODE_TOKEN }}@gitcode.com/hhuijk-hhuijkcom/hhuijkzhanghao.git" /src/gitcode 2>/tmp/gitcode.err
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "WARN: GitCode 克隆失败，跳过该源"
+            cat /tmp/gitcode.err
+            echo "ok=0" >> $GITHUB_OUTPUT
+          else
+            cd /src/gitcode && git lfs pull >/tmp/gitcode-lfs.log 2>&1 || echo "GitCode LFS pull 警告: $(cat /tmp/gitcode-lfs.log)"
+            echo "ok=1" >> $GITHUB_OUTPUT
+          fi
+
+      # ---------- 源 3：云效 Codeup ----------
+      - name: 克隆云效 Codeup 源（best-effort）
+        id: clone_codeup
+        run: |
+          set +e
+          git clone --depth 1 "https://oauth2:${{ secrets.YUNXIAO_TOKEN }}@hhuijk-cn-hangzhou.devops.aliyuncs.com/git/hhuijk/hhuijk-c-g-h.git" /src/codeup 2>/tmp/codeup.err
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "WARN: 云效 Codeup 克隆失败，跳过该源"
+            cat /tmp/codeup.err
+            echo "ok=0" >> $GITHUB_OUTPUT
+          else
+            cd /src/codeup && git lfs pull >/tmp/codeup-lfs.log 2>&1 || echo "云效 LFS pull 警告: $(cat /tmp/codeup-lfs.log)"
+            echo "ok=1" >> $GITHUB_OUTPUT
+          fi
+
+      - name: 合并去重到 解锁库/cgjs
+        run: |
+          mkdir -p "$TARGET_DIR"
+
+          # 优先级：gitee > gitcode > codeup（同名文件先到先得，不覆盖）
+          copy_source() {
+            local root="$1"
+            local base="$2"
+            local label="$3"
+            if [ ! -d "$base" ]; then
+              echo "[$label] 源不存在或未克隆成功，跳过"
+              return 0
+            fi
+            echo "[$label] 合并: $base -> $TARGET_DIR"
+            # 用 rsync --ignore-existing 实现「先到先得」去重
+            rsync -a --ignore-existing "$base"/ "$TARGET_DIR"/
+          }
+
+          if [ "${{ steps.clone_gitee.outputs.ok }}" = "1" ]; then
+            copy_source "$GITEE_CGJS_ROOT" "/src/gitee/$GITEE_CGJS_ROOT" "Gitee"
+          fi
+          if [ "${{ steps.clone_gitcode.outputs.ok }}" = "1" ]; then
+            copy_source "$GITCODE_CGJS_ROOT" "/src/gitcode/$GITCODE_CGJS_ROOT" "GitCode"
+          fi
+          if [ "${{ steps.clone_codeup.outputs.ok }}" = "1" ]; then
+            copy_source "$CODEUP_CGJS_ROOT" "/src/codeup/$CODEUP_CGJS_ROOT" "云效"
+          fi
+
+          # 清理超过 GitHub 单文件限制的文件，避免 push 被拒
+          echo "---- 检查超大文件 ----"
+          find "$TARGET_DIR" -type f -size +${MAX_FILE_MB}M -print -delete || true
+
+          # 若三个源全部克隆成功，则做「镜像式清理」：删除目标里已不在合并集的文件
+          ALL_OK=1
+          for s in gitee gitcode codeup; do
+            :
+          done
+          if [ "${{ steps.clone_gitee.outputs.ok }}" = "1" ] && [ "${{ steps.clone_gitcode.outputs.ok }}" = "1" ] && [ "${{ steps.clone_codeup.outputs.ok }}" = "1" ]; then
+            echo "三个源均成功，执行镜像清理（删除已不存在的旧文件）"
+            # 重新生成一份合并集到 /tmp/merged，再同步删除目标多余文件
+            rm -rf /tmp/merged && mkdir -p /tmp/merged
+            rsync -a --ignore-existing "/src/gitee/$GITEE_CGJS_ROOT"/ /tmp/merged/
+            rsync -a --ignore-existing "/src/gitcode/$GITCODE_CGJS_ROOT"/ /tmp/merged/
+            rsync -a --ignore-existing "/src/codeup/$CODEUP_CGJS_ROOT"/ /tmp/merged/
+            find /tmp/merged -type f -size +${MAX_FILE_MB}M -delete || true
+            rsync -a --delete /tmp/merged/ "$TARGET_DIR"/
+          else
+            echo "有源克隆失败，本次仅做增量合并，不删除旧文件（保守模式）"
+          fi
+
+          echo "---- 合并后文件统计 ----"
+          find "$TARGET_DIR" -type f | wc -l
+          du -sh "$TARGET_DIR" || true
+
+      - name: 提交并推送
+        run: |
+          git add -A "$TARGET_DIR"
+          if git diff --cached --quiet; then
+            if [ "${{ github.event.inputs.force_push }}" = "true" ]; then
+              echo "无变化，但按要求强制提交"
+              git commit --allow-empty -m "chore(解锁库): 强制同步 $(date -u +%F)"
+              git push
+            else
+              echo "无变化，跳过提交"
+            fi
+          else
+            git commit -m "chore(解锁库): 同步 cgjs $(date -u +%F)
+
+          来源: gitee / gitcode / 云效（合并去重）"
+            git push
+          fi
