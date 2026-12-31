@@ -238,7 +238,7 @@ jobs:
           # 读取 GitHub 目标目录当前文件清单（本地检出，不下载文件）：git ls-files 可拿到 blob sha，用于精确识别改名
           target = {}
           try:
-              out = subprocess.check_output(['git', 'ls-files', '-s', '--', target_dir], text=True, errors='replace')
+              out = subprocess.check_output(['git', '-c', 'core.quotePath=false', 'ls-files', '-s', '--', target_dir], text=True, errors='replace')
               prefix = target_dir.rstrip('/') + '/'
               for line in out.splitlines():
                   parts = line.split('\t', 1)
