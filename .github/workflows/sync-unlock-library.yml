@@ -56,14 +56,15 @@ jobs:
         id: clone_gitee
         run: |
           set +e
-          git clone --depth 1 "https://oauth2:${{ secrets.GITEE_TOKEN }}@gitee.com/hhuijkcom/hhuijk-c-g-h.git" /src/gitee 2>/tmp/gitee.err
+          SRC="$RUNNER_TEMP/src/gitee"
+          git clone --depth 1 "https://oauth2:${{ secrets.GITEE_TOKEN }}@gitee.com/hhuijkcom/hhuijk-c-g-h.git" "$SRC" 2>/tmp/gitee.err
           rc=$?
           if [ $rc -ne 0 ]; then
             echo "WARN: Gitee 克隆失败，跳过该源"
             cat /tmp/gitee.err
             echo "ok=0" >> $GITHUB_OUTPUT
           else
-            cd /src/gitee && git lfs pull >/tmp/gitee-lfs.log 2>&1 || echo "Gitee LFS pull 警告: $(cat /tmp/gitee-lfs.log)"
+            cd "$SRC" && git lfs pull >/tmp/gitee-lfs.log 2>&1 || echo "Gitee LFS pull 警告: $(cat /tmp/gitee-lfs.log)"
             echo "ok=1" >> $GITHUB_OUTPUT
           fi
 
@@ -72,14 +73,15 @@ jobs:
         id: clone_gitcode
         run: |
           set +e
-          git clone --depth 1 "https://oauth2:${{ secrets.GITCODE_TOKEN }}@gitcode.com/hhuijk-hhuijkcom/hhuijkzhanghao.git" /src/gitcode 2>/tmp/gitcode.err
+          SRC="$RUNNER_TEMP/src/gitcode"
+          git clone --depth 1 "https://oauth2:${{ secrets.GITCODE_TOKEN }}@gitcode.com/hhuijk-hhuijkcom/hhuijkzhanghao.git" "$SRC" 2>/tmp/gitcode.err
           rc=$?
           if [ $rc -ne 0 ]; then
             echo "WARN: GitCode 克隆失败，跳过该源"
             cat /tmp/gitcode.err
             echo "ok=0" >> $GITHUB_OUTPUT
           else
-            cd /src/gitcode && git lfs pull >/tmp/gitcode-lfs.log 2>&1 || echo "GitCode LFS pull 警告: $(cat /tmp/gitcode-lfs.log)"
+            cd "$SRC" && git lfs pull >/tmp/gitcode-lfs.log 2>&1 || echo "GitCode LFS pull 警告: $(cat /tmp/gitcode-lfs.log)"
             echo "ok=1" >> $GITHUB_OUTPUT
           fi
 
@@ -88,14 +90,15 @@ jobs:
         id: clone_codeup
         run: |
           set +e
-          git clone --depth 1 "https://oauth2:${{ secrets.YUNXIAO_TOKEN }}@hhuijk-cn-hangzhou.devops.aliyuncs.com/git/hhuijk/hhuijk-c-g-h.git" /src/codeup 2>/tmp/codeup.err
+          SRC="$RUNNER_TEMP/src/codeup"
+          git clone --depth 1 "https://oauth2:${{ secrets.YUNXIAO_TOKEN }}@hhuijk-cn-hangzhou.devops.aliyuncs.com/git/hhuijk/hhuijk-c-g-h.git" "$SRC" 2>/tmp/codeup.err
           rc=$?
           if [ $rc -ne 0 ]; then
             echo "WARN: 云效 Codeup 克隆失败，跳过该源"
             cat /tmp/codeup.err
             echo "ok=0" >> $GITHUB_OUTPUT
           else
-            cd /src/codeup && git lfs pull >/tmp/codeup-lfs.log 2>&1 || echo "云效 LFS pull 警告: $(cat /tmp/codeup-lfs.log)"
+            cd "$SRC" && git lfs pull >/tmp/codeup-lfs.log 2>&1 || echo "云效 LFS pull 警告: $(cat /tmp/codeup-lfs.log)"
             echo "ok=1" >> $GITHUB_OUTPUT
           fi
 
@@ -118,13 +121,13 @@ jobs:
           }
 
           if [ "${{ steps.clone_gitee.outputs.ok }}" = "1" ]; then
-            copy_source "$GITEE_CGJS_ROOT" "/src/gitee/$GITEE_CGJS_ROOT" "Gitee"
+            copy_source "$GITEE_CGJS_ROOT" "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT" "Gitee"
           fi
           if [ "${{ steps.clone_gitcode.outputs.ok }}" = "1" ]; then
-            copy_source "$GITCODE_CGJS_ROOT" "/src/gitcode/$GITCODE_CGJS_ROOT" "GitCode"
+            copy_source "$GITCODE_CGJS_ROOT" "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT" "GitCode"
           fi
           if [ "${{ steps.clone_codeup.outputs.ok }}" = "1" ]; then
-            copy_source "$CODEUP_CGJS_ROOT" "/src/codeup/$CODEUP_CGJS_ROOT" "云效"
+            copy_source "$CODEUP_CGJS_ROOT" "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT" "云效"
           fi
 
           # 清理超过 GitHub 单文件限制的文件，避免 push 被拒
@@ -140,9 +143,9 @@ jobs:
             echo "三个源均成功，执行镜像清理（删除已不存在的旧文件）"
             # 重新生成一份合并集到 /tmp/merged，再同步删除目标多余文件
             rm -rf /tmp/merged && mkdir -p /tmp/merged
-            rsync -a --ignore-existing "/src/gitee/$GITEE_CGJS_ROOT"/ /tmp/merged/
-            rsync -a --ignore-existing "/src/gitcode/$GITCODE_CGJS_ROOT"/ /tmp/merged/
-            rsync -a --ignore-existing "/src/codeup/$CODEUP_CGJS_ROOT"/ /tmp/merged/
+            rsync -a --ignore-existing "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT"/ /tmp/merged/
+            rsync -a --ignore-existing "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT"/ /tmp/merged/
+            rsync -a --ignore-existing "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT"/ /tmp/merged/
             find /tmp/merged -type f -size +${MAX_FILE_MB}M -delete || true
             rsync -a --delete /tmp/merged/ "$TARGET_DIR"/
           else
