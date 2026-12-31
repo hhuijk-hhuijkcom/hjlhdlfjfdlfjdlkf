@@ -91,11 +91,29 @@ jobs:
         run: |
           set +e
           SRC="$RUNNER_TEMP/src/codeup"
-          git clone --depth 1 "https://oauth2:${{ secrets.YUNXIAO_TOKEN }}@hhuijk-cn-hangzhou.devops.aliyuncs.com/codeup/5014658.git" "$SRC" 2>/tmp/codeup.err
-          rc=$?
-          if [ $rc -ne 0 ]; then
-            echo "WARN: 云效 Codeup 克隆失败，跳过该源"
-            cat /tmp/codeup.err
+          TOK="${{ secrets.YUNXIAO_TOKEN }}"
+          # 云效 clone 地址有多种可能格式，依次尝试，第一个成功即停
+          CANDIDATES=(
+            "https://oauth2:${TOK}@codeup.aliyun.com/hhuijk/hhuijk-c-g-h.git"
+            "https://oauth2:${TOK}@hhuijk-cn-hangzhou.devops.aliyuncs.com/codeup/5014658.git"
+            "https://oauth2:${TOK}@hhuijk-cn-hangzhou.devops.aliyuncs.com/git/hhuijk/hhuijk-c-g-h.git"
+            "https://${TOK}@codeup.aliyun.com/hhuijk/hhuijk-c-g-h.git"
+          )
+          ok=0
+          for url in "${CANDIDATES[@]}"; do
+            echo "---- 尝试云效地址: ${url//${TOK}/***} ----"
+            rm -rf "$SRC"
+            git clone --depth 1 "$url" "$SRC" 2>/tmp/codeup.err
+            if [ $? -eq 0 ] && [ -d "$SRC" ]; then
+              echo "云效克隆成功"
+              ok=1
+              break
+            else
+              echo "失败原因: $(tail -n 1 /tmp/codeup.err)"
+            fi
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "WARN: 云效 Codeup 所有候选地址均失败，跳过该源"
             echo "ok=0" >> $GITHUB_OUTPUT
           else
             cd "$SRC" && git lfs pull >/tmp/codeup-lfs.log 2>&1 || echo "云效 LFS pull 警告: $(cat /tmp/codeup-lfs.log)"
