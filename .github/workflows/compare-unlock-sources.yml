@@ -1,0 +1,325 @@
+name: 对比解锁库源并更新索引
+
+# 只列出各源文件清单（不下载文件内容），对比 Gitee / GitCode / 云效 与 GitHub 解锁库的文件数量与差异，
+# 同时为每个源生成一个索引文件（解锁库/_index/<源>.json），记录资源与每个文件的下载链接，供程序直接读取。
+
+on:
+  schedule:
+    # 每天 UTC 00:30 跑一次
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: compare-unlock-sources
+  cancel-in-progress: false
+
+env:
+  TARGET_DIR: 解锁库/cgjs
+  INDEX_DIR: 解锁库/_index
+  REPORT_FILE: 解锁库/_index_report.json
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+
+      - name: 对比各源并生成索引
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          YUNXIAO_TOKEN: ${{ secrets.YUNXIAO_TOKEN }}
+        run: |
+          set +e
+          python3 - <<'PY'
+          import json, os, time, urllib.parse, urllib.request
+          from collections import defaultdict
+
+          target_dir = os.environ.get('TARGET_DIR', '解锁库/cgjs')
+          index_dir = os.environ.get('INDEX_DIR', '解锁库/_index')
+          report_file = os.environ.get('REPORT_FILE', '解锁库/_index_report.json')
+          summary_file = os.environ.get('GITHUB_STEP_SUMMARY', '/dev/null')
+
+          SOURCES = {
+              'gitee': {
+                  'name': 'gitee',
+                  'kind': 'contents',
+                  'api': 'https://gitee.com/api/v5/repos/{owner}/{repo}/contents/{path}',
+                  'owner': 'hhuijkcom',
+                  'repo': 'hhuijk-c-g-h',
+                  'branch': 'master',
+                  'root': 'cgjs',
+                  'token_env': 'GITEE_TOKEN',
+                  'path_field': 'giteePath',
+                  'html_base': 'https://gitee.com/hhuijkcom/hhuijk-c-g-h/tree/master',
+                  'download_base': 'https://gitee.com/hhuijkcom/hhuijk-c-g-h/raw/master',
+                  'download_mode': 'raw',
+              },
+              'gitcode': {
+                  'name': 'gitcode',
+                  'kind': 'contents',
+                  'api': 'https://api.gitcode.com/api/v5/repos/{owner}/{repo}/contents/{path}',
+                  'owner': 'hhuijk-hhuijkcom',
+                  'repo': 'hhuijkzhanghao',
+                  'branch': 'main',
+                  'root': '解锁库/cgjs',
+                  'token_env': 'GITCODE_TOKEN',
+                  'path_field': 'gitcodePath',
+                  'html_base': 'https://gitcode.com/hhuijk-hhuijkcom/hhuijkzhanghao/tree/main',
+                  'download_base': 'https://api.gitcode.com/api/v5/repos/hhuijk-hhuijkcom/hhuijkzhanghao/contents',
+                  'download_mode': 'contents',
+              },
+              'codeup': {
+                  'name': 'codeup',
+                  'kind': 'codeup',
+                  'domain': 'hhuijk-cn-hangzhou.devops.aliyuncs.com',
+                  'repo_id': '5014658',
+                  'repo_path': 'hhuijk/hhuijk-c-g-h',
+                  'branch': 'master',
+                  'root': 'cgjs',
+                  'token_env': 'YUNXIAO_TOKEN',
+                  'path_field': 'codeupPath',
+                  'html_base': 'https://hhuijk-cn-hangzhou.devops.aliyuncs.com/codeup/hhuijk/hhuijk-c-g-h/tree/master',
+                  'download_mode': 'codeup',
+              },
+          }
+
+          def http_json(url, headers=None, retries=3):
+              last = None
+              for i in range(retries):
+                  try:
+                      req = urllib.request.Request(url, headers={'User-Agent': 'hhuijk-app', 'Accept': 'application/json', **(headers or {})})
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          return json.loads(r.read().decode('utf-8'))
+                  except Exception as e:
+                      last = e
+                      if i < retries - 1:
+                          time.sleep(1.5 * (i + 1))
+              raise last
+
+          def list_dir(src, path):
+              token = os.environ.get(src['token_env'], '').strip()
+              if not token:
+                  raise RuntimeError(f"{src['token_env']} 未配置")
+              if src['kind'] == 'codeup':
+                  url = f"https://{src['domain']}/oapi/v1/codeup/repositories/{src['repo_id']}/files/tree?" + urllib.parse.urlencode({'ref': src['branch'], 'path': path})
+                  data = http_json(url, {'x-yunxiao-token': token})
+                  items = []
+                  for it in (data if isinstance(data, list) else []):
+                      typ = it.get('type')
+                      items.append({
+                          'name': it.get('name') or '',
+                          'path': it.get('path') or '',
+                          'type': 'dir' if typ in ('tree', 'dir') else 'file',
+                          'size': int(it.get('size') or 0),
+                      })
+                  return items
+              url = src['api'].format(owner=src['owner'], repo=src['repo'], path=urllib.parse.quote(path, safe='/'))
+              url += '?' + urllib.parse.urlencode({'access_token': token, 'ref': src['branch']})
+              data = http_json(url)
+              items = []
+              for it in (data if isinstance(data, list) else []):
+                  typ = 'dir' if it.get('type') in ('dir', 'tree') else 'file'
+                  items.append({
+                      'name': it.get('name') or '',
+                      'path': it.get('path') or '',
+                      'type': typ,
+                      'size': int(it.get('size') or 0),
+                      'sha': it.get('sha') or '',
+                  })
+              return items
+
+          def rel_path(root, full):
+              p = str(full or '').lstrip('/')
+              r = str(root or '').strip('/')
+              if p == r:
+                  return ''
+              if p.startswith(r + '/'):
+                  return p[len(r) + 1:]
+              return p
+
+          def html_url(src, path):
+              return src['html_base'] + '/' + urllib.parse.quote(path, safe='/')
+
+          def download_url(src, path):
+              if src['download_mode'] == 'raw':
+                  return src['download_base'] + '/' + urllib.parse.quote(path, safe='/')
+              if src['download_mode'] == 'contents':
+                  return src['download_base'] + '/' + urllib.parse.quote(path, safe='/') + '?ref=' + urllib.parse.quote(src['branch'])
+              return f"https://{src['domain']}/oapi/v1/codeup/repositories/{src['repo_id']}/files/{urllib.parse.quote(path, safe='')}?ref={urllib.parse.quote(src['branch'])}"
+
+          def walk_files(src, path, depth=0):
+              out = []
+              if depth > 6:
+                  return out
+              for it in list_dir(src, path):
+                  if it['type'] == 'dir':
+                      out.extend(walk_files(src, it['path'], depth + 1))
+                  elif it['name']:
+                      out.append(it)
+              return out
+
+          def build_source(src):
+              root = src['root']
+              root_items = list_dir(src, root)
+              resources = []
+              all_files = []  # {'rel': relative path under root, 'size': n}
+              for it in root_items:
+                  if it['type'] == 'dir':
+                      files = []
+                      for f in list_dir(src, it['path']):
+                          if f['type'] == 'file':
+                              files.append(f)
+                              all_files.append({'rel': rel_path(root, f['path']), 'size': f['size']})
+                          elif f['type'] == 'dir':
+                              for sf in walk_files(src, f['path']):
+                                  all_files.append({'rel': rel_path(root, sf['path']), 'size': sf['size']})
+                      entry_files = []
+                      for f in files:
+                          entry = {
+                              'name': f['name'],
+                              'size': f['size'],
+                              'downloadUrl': download_url(src, f['path']),
+                              src['path_field']: f['path'],
+                          }
+                          if f.get('sha'):
+                              entry['sha'] = f['sha']
+                          entry_files.append(entry)
+                      resources.append({
+                          'name': it['name'],
+                          'path': it['path'],
+                          'htmlUrl': html_url(src, it['path']),
+                          'files': entry_files,
+                      })
+                  elif it['type'] == 'file':
+                      all_files.append({'rel': rel_path(root, it['path']), 'size': it['size']})
+              resources.sort(key=lambda r: r['name'])
+              index = {
+                  'version': 1,
+                  'source': src['name'],
+                  'repo': f"{src.get('owner', '')}/{src.get('repo', '')}" if src['kind'] == 'contents' else f"{src.get('repo_path', '')} ({src.get('repo_id', '')})",
+                  'branch': src['branch'],
+                  'root': root,
+                  'updatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                  'resourceCount': len(resources),
+                  'fileCount': len(all_files),
+                  'resources': resources,
+              }
+              return index, all_files
+
+          # 读取 GitHub 目标目录当前文件（本地检出，不额外下载）
+          target = {}
+          if os.path.isdir(target_dir):
+              for base, dirs, files in os.walk(target_dir):
+                  dirs[:] = [d for d in dirs if d != '.git']
+                  for fn in files:
+                      full = os.path.join(base, fn)
+                      rel = os.path.relpath(full, target_dir).replace(os.sep, '/')
+                      target[rel] = os.path.getsize(full)
+
+          report = {
+              'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+              'target': {'dir': target_dir, 'fileCount': len(target)},
+              'sources': {},
+              'renameCandidates': [],
+              'targetOnly': [],
+          }
+          union = set()
+          source_files = {}
+          os.makedirs(index_dir, exist_ok=True)
+
+          for name in ('gitee', 'gitcode', 'codeup'):
+              src = SOURCES[name]
+              try:
+                  index, files = build_source(src)
+                  source_files[name] = files
+                  union.update(f['rel'] for f in files)
+                  missing = sorted(f['rel'] for f in files if f['rel'] not in target)
+                  report['sources'][name] = {
+                      'ok': True,
+                      'resourceCount': index['resourceCount'],
+                      'fileCount': index['fileCount'],
+                      'missingInTarget': len(missing),
+                      'missingSamples': missing[:30],
+                  }
+                  with open(os.path.join(index_dir, name + '.json'), 'w', encoding='utf-8') as f:
+                      json.dump(index, f, ensure_ascii=False, indent=2)
+                      f.write('\n')
+                  print(f"[对比] {name}: 资源 {index['resourceCount']} 个，文件 {index['fileCount']} 个，GitHub 目标缺失 {len(missing)} 个")
+              except Exception as e:
+                  report['sources'][name] = {'ok': False, 'error': str(e)}
+                  print(f"[对比] {name}: 读取失败，跳过（保留旧索引）: {e}")
+
+          target_only = sorted(set(target.keys()) - union)
+          report['targetOnly'] = target_only[:100]
+          print(f"[对比] GitHub 目标文件 {len(target)} 个，三源合并文件 {len(union)} 个，目标多余 {len(target_only)} 个")
+
+          # 改名检测：源里有但目标没有的文件，若目标多余文件里存在同大小文件，视为疑似改名
+          by_size = defaultdict(list)
+          for t in target_only:
+              by_size[target[t]].append(t)
+          rename_candidates = []
+          for name, files in source_files.items():
+              for f in files:
+                  if f['rel'] in target:
+                      continue
+                  for cand in by_size.get(f['size'], []):
+                      if os.path.basename(cand) == os.path.basename(f['rel']):
+                          continue
+                      rename_candidates.append({
+                          'source': name,
+                          'sourcePath': f['rel'],
+                          'targetPath': cand,
+                          'size': f['size'],
+                      })
+          report['renameCandidates'] = rename_candidates[:50]
+          if rename_candidates:
+              print(f"[对比] 疑似改名 {len(rename_candidates)} 处：")
+              for c in rename_candidates[:20]:
+                  print(f"  {c['source']}: {c['sourcePath']} -> GitHub: {c['targetPath']} ({c['size']} bytes)")
+
+          with open(report_file, 'w', encoding='utf-8') as f:
+              json.dump(report, f, ensure_ascii=False, indent=2)
+              f.write('\n')
+
+          # 写入 Actions 摘要
+          try:
+              lines = ['## 解锁库源对比报告', '', f"- GitHub 目标目录 `{target_dir}`：{len(target)} 个文件", '']
+              lines.append('| 源 | 状态 | 资源数 | 文件数 | GitHub 缺失 |')
+              lines.append('| --- | --- | --- | --- | --- |')
+              for name in ('gitee', 'gitcode', 'codeup'):
+                  s = report['sources'].get(name, {})
+                  if s.get('ok'):
+                      lines.append(f"| {name} | 成功 | {s.get('resourceCount')} | {s.get('fileCount')} | {s.get('missingInTarget')} |")
+                  else:
+                      lines.append(f"| {name} | 失败 | - | - | - |")
+              lines.append('')
+              if target_only:
+                  lines.append(f"- GitHub 多余文件（三源都没有）：{len(target_only)} 个，示例：")
+                  for t in target_only[:10]:
+                      lines.append(f"  - `{t}`")
+              if rename_candidates:
+                  lines.append(f"- 疑似改名：{len(rename_candidates)} 处，示例：")
+                  for c in rename_candidates[:10]:
+                      lines.append(f"  - {c['source']}: `{c['sourcePath']}` -> GitHub `{c['targetPath']}`")
+              with open(summary_file, 'a', encoding='utf-8') as f:
+                  f.write('\n'.join(lines) + '\n')
+          except Exception as e:
+              print(f"写入摘要失败（忽略）: {e}")
+          PY
+
+      - name: 提交索引与对比报告
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A "$INDEX_DIR" "$REPORT_FILE"
+          if git diff --cached --quiet; then
+            echo "索引与对比报告无变化，跳过提交"
+          else
+            git commit -m "chore(解锁库): 更新源索引与对比报告 $(date -u +%F)"
+            git push
+          fi
