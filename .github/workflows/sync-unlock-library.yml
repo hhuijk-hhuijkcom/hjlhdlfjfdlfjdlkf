@@ -1,7 +1,8 @@
 name: 同步解锁库
 
 # 每 2 天自动从 gitee / gitcode / 云效 三个源拉取解锁库 cgjs 内容，
-# 合并去重后推回本仓库的 解锁库/cgjs/。也支持手动一键触发。
+# 按优先级合并后同步到本仓库的 解锁库/cgjs/：只增加/更新对应文件，并删除国内仓库已不存在的旧文件。
+# 所有源拉取失败时加重试；检测到大量删除时会暂停并 10 秒后重新检测一次，仍异常则中止，保护仓库不被误删。
 
 on:
   schedule:
@@ -11,6 +12,10 @@ on:
     inputs:
       force_push:
         description: '即使无变化也强制提交一次（用于调试）'
+        required: false
+        default: 'false'
+      allow_mass_delete:
+        description: '允许大量删除（确认国内仓库真的删除了大量文件时才勾选）'
         required: false
         default: 'false'
 
@@ -30,6 +35,9 @@ env:
   TARGET_DIR: 解锁库/cgjs
   # GitHub 单文件硬限制 100MB，留安全余量，超过则跳过并记录
   MAX_FILE_MB: 95
+  # 大量删除保护阈值：待删除文件数超过 max(MAX_DELETE_MIN, 现有文件数 * MAX_DELETE_RATIO) 视为异常
+  MAX_DELETE_RATIO: '0.2'
+  MAX_DELETE_MIN: '5'
 
 jobs:
   sync:
@@ -51,49 +59,95 @@ jobs:
           sudo apt-get install -y git-lfs
           git lfs install --local
 
-      # ---------- 源 1：Gitee ----------
-      - name: 克隆 Gitee 源（best-effort）
+      # ---------- 源 1：Gitee（失败重试 3 次） ----------
+      - name: 克隆 Gitee 源（best-effort，失败重试）
         id: clone_gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
           set +e
           SRC="$RUNNER_TEMP/src/gitee"
-          git clone --depth 1 "https://oauth2:${{ secrets.GITEE_TOKEN }}@gitee.com/hhuijkcom/hhuijk-c-g-h.git" "$SRC" 2>/tmp/gitee.err
-          rc=$?
-          if [ $rc -ne 0 ]; then
-            echo "WARN: Gitee 克隆失败，跳过该源"
-            cat /tmp/gitee.err
-            echo "ok=0" >> $GITHUB_OUTPUT
-          else
-            cd "$SRC" && git lfs pull >/tmp/gitee-lfs.log 2>&1 || echo "Gitee LFS pull 警告: $(cat /tmp/gitee-lfs.log)"
+          ok=0
+          for attempt in 1 2 3; do
+            rm -rf "$SRC"
+            echo "[Gitee] 第 $attempt 次克隆..."
+            if git clone --depth 1 "https://oauth2:${GITEE_TOKEN}@gitee.com/hhuijkcom/hhuijk-c-g-h.git" "$SRC" 2>/tmp/gitee.err; then
+              ok=1
+              break
+            fi
+            echo "WARN: Gitee 克隆失败（第 $attempt 次）"
+            tail -n 20 /tmp/gitee.err
+            sleep $((attempt * 5))
+          done
+          if [ "$ok" = "1" ]; then
+            cd "$SRC"
+            lfs_ok=0
+            for attempt in 1 2 3; do
+              if git lfs pull >/tmp/gitee-lfs.log 2>&1; then
+                lfs_ok=1
+                break
+              fi
+              echo "WARN: Gitee LFS pull 失败（第 $attempt 次），稍后重试"
+              sleep 5
+            done
+            if [ "$lfs_ok" != "1" ]; then
+              echo "Gitee LFS pull 警告: $(tail -n 5 /tmp/gitee-lfs.log)"
+            fi
             echo "ok=1" >> $GITHUB_OUTPUT
+          else
+            echo "WARN: Gitee 克隆重试 3 次仍失败，跳过该源"
+            echo "ok=0" >> $GITHUB_OUTPUT
           fi
 
-      # ---------- 源 2：GitCode ----------
-      - name: 克隆 GitCode 源（best-effort）
+      # ---------- 源 2：GitCode（失败重试 3 次） ----------
+      - name: 克隆 GitCode 源（best-effort，失败重试）
         id: clone_gitcode
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
         run: |
           set +e
           SRC="$RUNNER_TEMP/src/gitcode"
-          git clone --depth 1 "https://oauth2:${{ secrets.GITCODE_TOKEN }}@gitcode.com/hhuijk-hhuijkcom/hhuijkzhanghao.git" "$SRC" 2>/tmp/gitcode.err
-          rc=$?
-          if [ $rc -ne 0 ]; then
-            echo "WARN: GitCode 克隆失败，跳过该源"
-            cat /tmp/gitcode.err
-            echo "ok=0" >> $GITHUB_OUTPUT
-          else
-            cd "$SRC" && git lfs pull >/tmp/gitcode-lfs.log 2>&1 || echo "GitCode LFS pull 警告: $(cat /tmp/gitcode-lfs.log)"
+          ok=0
+          for attempt in 1 2 3; do
+            rm -rf "$SRC"
+            echo "[GitCode] 第 $attempt 次克隆..."
+            if git clone --depth 1 "https://oauth2:${GITCODE_TOKEN}@gitcode.com/hhuijk-hhuijkcom/hhuijkzhanghao.git" "$SRC" 2>/tmp/gitcode.err; then
+              ok=1
+              break
+            fi
+            echo "WARN: GitCode 克隆失败（第 $attempt 次）"
+            tail -n 20 /tmp/gitcode.err
+            sleep $((attempt * 5))
+          done
+          if [ "$ok" = "1" ]; then
+            cd "$SRC"
+            lfs_ok=0
+            for attempt in 1 2 3; do
+              if git lfs pull >/tmp/gitcode-lfs.log 2>&1; then
+                lfs_ok=1
+                break
+              fi
+              echo "WARN: GitCode LFS pull 失败（第 $attempt 次），稍后重试"
+              sleep 5
+            done
+            if [ "$lfs_ok" != "1" ]; then
+              echo "GitCode LFS pull 警告: $(tail -n 5 /tmp/gitcode-lfs.log)"
+            fi
             echo "ok=1" >> $GITHUB_OUTPUT
+          else
+            echo "WARN: GitCode 克隆重试 3 次仍失败，跳过该源"
+            echo "ok=0" >> $GITHUB_OUTPUT
           fi
 
-      # ---------- 源 3：云效 Codeup（OpenAPI 拉取，避免 git clone 地址/认证差异） ----------
-      - name: 拉取云效 Codeup 源（OpenAPI，best-effort）
+      # ---------- 源 3：云效 Codeup（OpenAPI 拉取，失败重试） ----------
+      - name: 拉取云效 Codeup 源（OpenAPI，best-effort，失败重试）
         id: clone_codeup
         env:
           YUNXIAO_TOKEN: ${{ secrets.YUNXIAO_TOKEN }}
         run: |
           set +e
           python3 - <<'PY'
-          import base64, json, os, sys, urllib.parse, urllib.request
+          import base64, json, os, sys, time, urllib.parse, urllib.request
           token = os.environ.get('YUNXIAO_TOKEN', '').strip()
           out_file = os.environ.get('GITHUB_OUTPUT', '/dev/null')
           if not token:
@@ -107,12 +161,22 @@ jobs:
           out_dir = os.path.join(os.environ.get('RUNNER_TEMP', '/tmp'), 'src', 'codeup')
           os.makedirs(out_dir, exist_ok=True)
           headers = {'x-yunxiao-token': token, 'User-Agent': 'hhuijk-app', 'Accept': 'application/json'}
-          def get_json(api_path):
-              req = urllib.request.Request(base + api_path, headers=headers)
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  return json.loads(r.read().decode('utf-8'))
+          def get_json(api_path, retries=3):
+              last = None
+              for attempt in range(retries):
+                  try:
+                      req = urllib.request.Request(base + api_path, headers=headers)
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          return json.loads(r.read().decode('utf-8'))
+                  except Exception as e:
+                      last = e
+                      if attempt < retries - 1:
+                          time.sleep(1.5 * (attempt + 1))
+              raise last
           files = []
-          def collect_dir(rel_path):
+          def collect_dir(rel_path, depth=0):
+              if depth > 6:
+                  return
               q = urllib.parse.urlencode({'ref': ref, 'path': rel_path})
               items = get_json(f'/oapi/v1/codeup/repositories/{repo_id}/files/tree?{q}')
               if not isinstance(items, list):
@@ -130,14 +194,13 @@ jobs:
                       continue
                   typ = item.get('type')
                   if typ in ('tree', 'dir'):
-                      collect_dir(full_path)
+                      collect_dir(full_path, depth + 1)
                   elif typ in ('file', 'blob'):
                       files.append(full_path)
           def fetch_one(full_path):
               enc = urllib.parse.quote(full_path, safe='')
               q2 = urllib.parse.urlencode({'ref': ref})
               api_path = f'/oapi/v1/codeup/repositories/{repo_id}/files/{enc}?{q2}'
-              import time
               last_err = None
               for attempt in range(3):
                   try:
@@ -176,61 +239,116 @@ jobs:
               if failed:
                   for p, err in failed[:5]:
                       print(f'  FAIL {p}: {err}')
-              open(out_file, 'a').write(('ok=1\n' if ok_count > 0 else 'ok=0\n'))
+              # 至少一半文件成功才算该源可用，避免异常时只拉到少量文件
+              ok = ok_count > 0 and ok_count >= (len(files) + 1) // 2
+              if not ok and len(files) > 0:
+                  print(f'WARN: 云效拉取不完整（成功 {ok_count}/{len(files)}），本次跳过该源')
+              open(out_file, 'a').write(('ok=1\n' if ok else 'ok=0\n'))
           except Exception as e:
               print(f'WARN: 云效 OpenAPI 拉取失败，跳过该源: {e}')
               open(out_file, 'a').write('ok=0\n')
           PY
 
-      - name: 合并去重到 解锁库/cgjs
+      - name: 按合并集增删同步到 解锁库/cgjs
         run: |
           mkdir -p "$TARGET_DIR"
 
-          # 优先级：gitee > gitcode > codeup
-          # 先复制低优先级源，再用高优先级源覆盖：
-          # 同名文件内容更新会同步到 GitHub；源里改文件名后旧文件不再出现在合并集，由镜像清理删除
-          copy_source() {
-            local root="$1"
-            local base="$2"
-            local label="$3"
-            if [ ! -d "$base" ]; then
-              echo "[$label] 源不存在或未克隆成功，跳过"
-              return 0
-            fi
-            echo "[$label] 合并: $base -> $TARGET_DIR"
-            rsync -a "$base"/ "$TARGET_DIR"/
+          GITEE_OK="${{ steps.clone_gitee.outputs.ok }}"
+          GITCODE_OK="${{ steps.clone_gitcode.outputs.ok }}"
+          CODEUP_OK="${{ steps.clone_codeup.outputs.ok }}"
+
+          # 生成三源合并集：低优先级先复制，高优先级覆盖（gitee > gitcode > codeup）
+          build_merged() {
+            local dest="$1"
+            rm -rf "$dest" && mkdir -p "$dest"
+            if [ "$CODEUP_OK" = "1" ]; then rsync -a "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT"/ "$dest"/; fi
+            if [ "$GITCODE_OK" = "1" ]; then rsync -a "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT"/ "$dest"/; fi
+            if [ "$GITEE_OK" = "1" ]; then rsync -a "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT"/ "$dest"/; fi
+            find "$dest" -type f -size +${MAX_FILE_MB}M -delete || true
           }
 
-          if [ "${{ steps.clone_codeup.outputs.ok }}" = "1" ]; then
-            copy_source "$CODEUP_CGJS_ROOT" "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT" "云效"
+          count_files() {
+            find "$1" -type f 2>/dev/null | wc -l | tr -d ' '
+          }
+
+          list_rel() {
+            (cd "$1" && find . -type f | LC_ALL=C sort)
+          }
+
+          # 待删除数超过 max(MAX_DELETE_MIN, 现有文件数 * MAX_DELETE_RATIO) 视为异常大量删除
+          is_mass_delete() {
+            local del="$1" total="$2"
+            awk -v d="$del" -v t="$total" -v r="$MAX_DELETE_RATIO" -v m="$MAX_DELETE_MIN" 'BEGIN { limit = int(t * r); if (t * r > limit) limit = limit + 1; if (limit < m) limit = m; exit !(d > limit) }'
+          }
+
+          build_merged /tmp/merged
+          MERGED_COUNT=$(count_files /tmp/merged)
+          TARGET_COUNT=$(count_files "$TARGET_DIR")
+          ALL_OK=1
+          if [ "$GITEE_OK" != "1" ] || [ "$GITCODE_OK" != "1" ] || [ "$CODEUP_OK" != "1" ]; then
+            ALL_OK=0
           fi
-          if [ "${{ steps.clone_gitcode.outputs.ok }}" = "1" ]; then
-            copy_source "$GITCODE_CGJS_ROOT" "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT" "GitCode"
+          echo "三源状态: gitee=$GITEE_OK gitcode=$GITCODE_OK codeup=$CODEUP_OK（all_ok=$ALL_OK）"
+          echo "合并集文件数: $MERGED_COUNT，当前 GitHub 目标文件数: $TARGET_COUNT"
+
+          # 保护 1：三个源全部失败时不动仓库
+          if [ "$GITEE_OK" != "1" ] && [ "$GITCODE_OK" != "1" ] && [ "$CODEUP_OK" != "1" ]; then
+            echo "::error::三个源全部拉取失败，保护性中止，不修改 GitHub 仓库"
+            exit 1
           fi
-          if [ "${{ steps.clone_gitee.outputs.ok }}" = "1" ]; then
-            copy_source "$GITEE_CGJS_ROOT" "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT" "Gitee"
+          # 保护 2：合并集为空时不动仓库
+          if [ "$MERGED_COUNT" -eq 0 ]; then
+            echo "::error::三源合并集为空，疑似源异常，保护性中止，不修改 GitHub 仓库"
+            exit 1
           fi
 
-          # 清理超过 GitHub 单文件限制的文件，避免 push 被拒
-          echo "---- 检查超大文件 ----"
-          find "$TARGET_DIR" -type f -size +${MAX_FILE_MB}M -print -delete || true
+          # 计算本次将删除的旧文件（目标有、合并集无；仅三源全部成功时才会删除）
+          DELETE_COUNT=0
+          if [ "$ALL_OK" = "1" ]; then
+            DELETE_COUNT=$(comm -23 <(list_rel "$TARGET_DIR") <(list_rel /tmp/merged) | grep -c . || true)
+          fi
 
-          # 若三个源全部克隆成功，则做「镜像式清理」：删除目标里已不在合并集的文件（含源里改名后的旧文件名）
-          if [ "${{ steps.clone_gitee.outputs.ok }}" = "1" ] && [ "${{ steps.clone_gitcode.outputs.ok }}" = "1" ] && [ "${{ steps.clone_codeup.outputs.ok }}" = "1" ]; then
-            echo "三个源均成功，执行镜像清理（删除已不存在的旧文件）"
-            # 重新生成一份合并集到 /tmp/merged（低优先级先复制，高优先级覆盖），再同步删除目标多余文件
-            rm -rf /tmp/merged && mkdir -p /tmp/merged
-            rsync -a "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT"/ /tmp/merged/
-            rsync -a "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT"/ /tmp/merged/
-            rsync -a "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT"/ /tmp/merged/
-            find /tmp/merged -type f -size +${MAX_FILE_MB}M -delete || true
+          # 保护 3：检测到大量删除时先暂停，10 秒后重新检测一次；仍异常则中止
+          if [ "$ALL_OK" = "1" ] && [ "$DELETE_COUNT" -gt 0 ] && is_mass_delete "$DELETE_COUNT" "$TARGET_COUNT"; then
+            echo "::warning::检测到大量删除（待删除 $DELETE_COUNT / 现有 $TARGET_COUNT 个文件），先暂停同步，10 秒后重新检测一次"
+            sleep 10
+            if [ ! -d "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT" ] || [ ! -d "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT" ] || [ ! -d "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT" ]; then
+              echo "::error::10 秒后重新检测时源目录缺失，已中止同步，GitHub 仓库保持原样"
+              exit 1
+            fi
+            build_merged /tmp/merged_recheck
+            RECHECK_COUNT=$(count_files /tmp/merged_recheck)
+            RECHECK_DELETE=$(comm -23 <(list_rel "$TARGET_DIR") <(list_rel /tmp/merged_recheck) | grep -c . || true)
+            echo "10 秒后重新检测：合并集 $RECHECK_COUNT 个文件，待删除 $RECHECK_DELETE 个"
+            if [ "$RECHECK_COUNT" -eq 0 ]; then
+              echo "::error::重新检测后合并集仍为空，已中止同步，GitHub 仓库保持原样"
+              exit 1
+            fi
+            if is_mass_delete "$RECHECK_DELETE" "$TARGET_COUNT"; then
+              if [ "${{ github.event.inputs.allow_mass_delete }}" = "true" ]; then
+                echo "::warning::重新检测仍为大量删除，但已勾选 allow_mass_delete，继续执行"
+              else
+                echo "::error::10 秒后重新检测仍检测到大量删除（待删除 $RECHECK_DELETE / 现有 $TARGET_COUNT 个文件），已中止同步，GitHub 仓库保持原样。如确认国内仓库真的删除了大量文件，请手动触发并勾选 allow_mass_delete"
+                exit 1
+              fi
+            fi
+            # 以重新检测的合并集为准
+            rm -rf /tmp/merged && mv /tmp/merged_recheck /tmp/merged
+            MERGED_COUNT=$(count_files /tmp/merged)
+            DELETE_COUNT=$(comm -23 <(list_rel "$TARGET_DIR") <(list_rel /tmp/merged) | grep -c . || true)
+          fi
+
+          # 增删同步：增加/更新合并集里的文件；三源都成功时删除国内仓库已不存在的旧文件（改名后的旧名等）
+          if [ "$ALL_OK" = "1" ]; then
+            echo "三源均成功：按合并集增加/更新对应文件，并删除国内仓库已不存在的旧文件（待删除 $DELETE_COUNT 个）"
             rsync -a --delete /tmp/merged/ "$TARGET_DIR"/
           else
-            echo "有源克隆失败，本次仅做增量合并，不删除旧文件（保守模式）"
+            echo "有源拉取失败：仅增加/更新对应文件，不删除旧文件（保守模式）"
+            rsync -a /tmp/merged/ "$TARGET_DIR"/
           fi
 
           echo "---- 合并后文件统计 ----"
-          find "$TARGET_DIR" -type f | wc -l
+          count_files "$TARGET_DIR"
           du -sh "$TARGET_DIR" || true
 
       - name: 提交并推送
