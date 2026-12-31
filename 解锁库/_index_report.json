@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-31T10:22:46Z",
+  "generatedAt": "2026-12-31T16:29:17Z",
   "target": {
     "dir": "解锁库/cgjs",
     "fileCount": 199
@@ -9,8 +9,14 @@
       "ok": true,
       "resourceCount": 12,
       "fileCount": 60,
-      "missingInTarget": 0,
-      "missingSamples": []
+      "missingInTarget": 5,
+      "missingSamples": [
+        "办公室的窥视/1.jpg",
+        "办公室的窥视/2.jpg",
+        "办公室的窥视/header_schinese.jpg",
+        "办公室的窥视/jianjie.txt",
+        "办公室的窥视/办公室的窥视.exe"
+      ]
     },
     "gitcode": {
       "ok": true,
@@ -28,5 +34,11 @@
     }
   },
   "renameCandidates": [],
-  "targetOnly": []
+  "targetOnly": [
+    "[最新26-12-22]办公室的窥视/1.jpg",
+    "[最新26-12-22]办公室的窥视/2.jpg",
+    "[最新26-12-22]办公室的窥视/header_schinese.jpg",
+    "[最新26-12-22]办公室的窥视/jianjie.txt",
+    "[最新26-12-22]办公室的窥视/办公室的窥视.exe"
+  ]
 }
