@@ -91,7 +91,7 @@ jobs:
         run: |
           set +e
           SRC="$RUNNER_TEMP/src/codeup"
-          git clone --depth 1 "https://oauth2:${{ secrets.YUNXIAO_TOKEN }}@hhuijk-cn-hangzhou.devops.aliyuncs.com/git/hhuijk/hhuijk-c-g-h.git" "$SRC" 2>/tmp/codeup.err
+          git clone --depth 1 "https://oauth2:${{ secrets.YUNXIAO_TOKEN }}@hhuijk-cn-hangzhou.devops.aliyuncs.com/codeup/5014658.git" "$SRC" 2>/tmp/codeup.err
           rc=$?
           if [ $rc -ne 0 ]; then
             echo "WARN: 云效 Codeup 克隆失败，跳过该源"
