@@ -186,7 +186,9 @@ jobs:
         run: |
           mkdir -p "$TARGET_DIR"
 
-          # 优先级：gitee > gitcode > codeup（同名文件先到先得，不覆盖）
+          # 优先级：gitee > gitcode > codeup
+          # 先复制低优先级源，再用高优先级源覆盖：
+          # 同名文件内容更新会同步到 GitHub；源里改文件名后旧文件不再出现在合并集，由镜像清理删除
           copy_source() {
             local root="$1"
             local base="$2"
@@ -196,36 +198,31 @@ jobs:
               return 0
             fi
             echo "[$label] 合并: $base -> $TARGET_DIR"
-            # 用 rsync --ignore-existing 实现「先到先得」去重
-            rsync -a --ignore-existing "$base"/ "$TARGET_DIR"/
+            rsync -a "$base"/ "$TARGET_DIR"/
           }
 
-          if [ "${{ steps.clone_gitee.outputs.ok }}" = "1" ]; then
-            copy_source "$GITEE_CGJS_ROOT" "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT" "Gitee"
+          if [ "${{ steps.clone_codeup.outputs.ok }}" = "1" ]; then
+            copy_source "$CODEUP_CGJS_ROOT" "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT" "云效"
           fi
           if [ "${{ steps.clone_gitcode.outputs.ok }}" = "1" ]; then
             copy_source "$GITCODE_CGJS_ROOT" "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT" "GitCode"
           fi
-          if [ "${{ steps.clone_codeup.outputs.ok }}" = "1" ]; then
-            copy_source "$CODEUP_CGJS_ROOT" "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT" "云效"
+          if [ "${{ steps.clone_gitee.outputs.ok }}" = "1" ]; then
+            copy_source "$GITEE_CGJS_ROOT" "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT" "Gitee"
           fi
 
           # 清理超过 GitHub 单文件限制的文件，避免 push 被拒
           echo "---- 检查超大文件 ----"
           find "$TARGET_DIR" -type f -size +${MAX_FILE_MB}M -print -delete || true
 
-          # 若三个源全部克隆成功，则做「镜像式清理」：删除目标里已不在合并集的文件
-          ALL_OK=1
-          for s in gitee gitcode codeup; do
-            :
-          done
+          # 若三个源全部克隆成功，则做「镜像式清理」：删除目标里已不在合并集的文件（含源里改名后的旧文件名）
           if [ "${{ steps.clone_gitee.outputs.ok }}" = "1" ] && [ "${{ steps.clone_gitcode.outputs.ok }}" = "1" ] && [ "${{ steps.clone_codeup.outputs.ok }}" = "1" ]; then
             echo "三个源均成功，执行镜像清理（删除已不存在的旧文件）"
-            # 重新生成一份合并集到 /tmp/merged，再同步删除目标多余文件
+            # 重新生成一份合并集到 /tmp/merged（低优先级先复制，高优先级覆盖），再同步删除目标多余文件
             rm -rf /tmp/merged && mkdir -p /tmp/merged
-            rsync -a --ignore-existing "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT"/ /tmp/merged/
-            rsync -a --ignore-existing "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT"/ /tmp/merged/
-            rsync -a --ignore-existing "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT"/ /tmp/merged/
+            rsync -a "$RUNNER_TEMP/src/codeup/$CODEUP_CGJS_ROOT"/ /tmp/merged/
+            rsync -a "$RUNNER_TEMP/src/gitcode/$GITCODE_CGJS_ROOT"/ /tmp/merged/
+            rsync -a "$RUNNER_TEMP/src/gitee/$GITEE_CGJS_ROOT"/ /tmp/merged/
             find /tmp/merged -type f -size +${MAX_FILE_MB}M -delete || true
             rsync -a --delete /tmp/merged/ "$TARGET_DIR"/
           else
