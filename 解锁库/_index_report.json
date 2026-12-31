@@ -1,0 +1,32 @@
+{
+  "generatedAt": "2026-12-31T10:15:48Z",
+  "target": {
+    "dir": "解锁库/cgjs",
+    "fileCount": 199
+  },
+  "sources": {
+    "gitee": {
+      "ok": true,
+      "resourceCount": 19,
+      "fileCount": 64,
+      "missingInTarget": 0,
+      "missingSamples": []
+    },
+    "gitcode": {
+      "ok": true,
+      "resourceCount": 24,
+      "fileCount": 75,
+      "missingInTarget": 0,
+      "missingSamples": []
+    },
+    "codeup": {
+      "ok": true,
+      "resourceCount": 12,
+      "fileCount": 60,
+      "missingInTarget": 0,
+      "missingSamples": []
+    }
+  },
+  "renameCandidates": [],
+  "targetOnly": []
+}
