@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-31T16:38:58Z",
+  "generatedAt": "2026-12-31T16:44:20Z",
   "target": {
     "dir": "解锁库/cgjs",
     "fileCount": 199
@@ -12,17 +12,17 @@
       "missingInTarget": 0,
       "missingSamples": []
     },
-    "gitee": {
-      "ok": true,
-      "resourceCount": 19,
-      "fileCount": 64,
-      "missingInTarget": 0,
-      "missingSamples": []
-    },
     "codeup": {
       "ok": true,
       "resourceCount": 12,
       "fileCount": 60,
+      "missingInTarget": 0,
+      "missingSamples": []
+    },
+    "gitee": {
+      "ok": true,
+      "resourceCount": 19,
+      "fileCount": 64,
       "missingInTarget": 0,
       "missingSamples": []
     }
