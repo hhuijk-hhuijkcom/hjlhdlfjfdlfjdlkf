@@ -111,12 +111,12 @@ jobs:
               req = urllib.request.Request(base + api_path, headers=headers)
               with urllib.request.urlopen(req, timeout=30) as r:
                   return json.loads(r.read().decode('utf-8'))
-          def download_dir(rel_path):
+          files = []
+          def collect_dir(rel_path):
               q = urllib.parse.urlencode({'ref': ref, 'path': rel_path})
               items = get_json(f'/oapi/v1/codeup/repositories/{repo_id}/files/tree?{q}')
               if not isinstance(items, list):
                   raise RuntimeError(f'bad tree response: {str(items)[:200]}')
-              print(f'[云效] tree {rel_path}: {len(items)} 项, 示例: {items[:2]}')
               for item in items:
                   name = item.get('name') or ''
                   if not name or name in ('.', '..'):
@@ -130,26 +130,43 @@ jobs:
                       continue
                   typ = item.get('type')
                   if typ in ('tree', 'dir'):
-                      download_dir(full_path)
-                  elif typ == 'file':
-                      enc = urllib.parse.quote(full_path, safe='')
-                      q2 = urllib.parse.urlencode({'ref': ref})
-                      data = get_json(f'/oapi/v1/codeup/repositories/{repo_id}/files/{enc}?{q2}')
-                      content = data.get('content') if isinstance(data, dict) else None
-                      if not content:
-                          print(f'WARN: 空文件跳过 {full_path}')
-                          continue
-                      raw = base64.b64decode(content)
-                      dest = os.path.join(out_dir, *full_path.split('/'))
-                      os.makedirs(os.path.dirname(dest), exist_ok=True)
-                      with open(dest, 'wb') as f:
-                          f.write(raw)
+                      collect_dir(full_path)
+                  elif typ in ('file', 'blob'):
+                      files.append(full_path)
+          def fetch_one(full_path):
+              enc = urllib.parse.quote(full_path, safe='')
+              q2 = urllib.parse.urlencode({'ref': ref})
+              data = get_json(f'/oapi/v1/codeup/repositories/{repo_id}/files/{enc}?{q2}')
+              content = data.get('content') if isinstance(data, dict) else None
+              if not content:
+                  print(f'WARN: 空文件跳过 {full_path}')
+                  return False
+              raw = base64.b64decode(content)
+              dest = os.path.join(out_dir, *full_path.split('/'))
+              os.makedirs(os.path.dirname(dest), exist_ok=True)
+              with open(dest, 'wb') as f:
+                  f.write(raw)
+              return True
           try:
-              download_dir(root)
-              saved_files = [os.path.join(dp, f) for dp, dn, fn in os.walk(out_dir) for f in fn]
-              print(f'云效 OpenAPI 拉取成功，已保存 {len(saved_files)} 个文件到 {out_dir}')
-              print('示例文件:', saved_files[:3])
-              open(out_file, 'a').write('ok=1\n')
+              collect_dir(root)
+              print(f'[云效] 共发现 {len(files)} 个文件，开始下载')
+              from concurrent.futures import ThreadPoolExecutor, as_completed
+              ok_count = 0
+              failed = []
+              with ThreadPoolExecutor(max_workers=8) as pool:
+                  futs = {pool.submit(fetch_one, p): p for p in files}
+                  for fut in as_completed(futs):
+                      p = futs[fut]
+                      try:
+                          if fut.result():
+                              ok_count += 1
+                      except Exception as e:
+                          failed.append((p, str(e)))
+              print(f'云效 OpenAPI 拉取完成：成功 {ok_count}/{len(files)}，失败 {len(failed)}')
+              if failed:
+                  for p, err in failed[:5]:
+                      print(f'  FAIL {p}: {err}')
+              open(out_file, 'a').write(('ok=1\n' if ok_count > 0 else 'ok=0\n'))
           except Exception as e:
               print(f'WARN: 云效 OpenAPI 拉取失败，跳过该源: {e}')
               open(out_file, 'a').write('ok=0\n')
