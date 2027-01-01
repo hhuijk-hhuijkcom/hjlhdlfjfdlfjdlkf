@@ -1,21 +1,21 @@
 {
-  "generatedAt": "2026-12-31T16:44:20Z",
+  "generatedAt": "2027-01-01T07:23:19Z",
   "target": {
     "dir": "解锁库/cgjs",
     "fileCount": 199
   },
   "sources": {
-    "gitcode": {
-      "ok": true,
-      "resourceCount": 24,
-      "fileCount": 75,
-      "missingInTarget": 0,
-      "missingSamples": []
-    },
     "codeup": {
       "ok": true,
       "resourceCount": 12,
       "fileCount": 60,
+      "missingInTarget": 0,
+      "missingSamples": []
+    },
+    "gitcode": {
+      "ok": true,
+      "resourceCount": 24,
+      "fileCount": 75,
       "missingInTarget": 0,
       "missingSamples": []
     },
